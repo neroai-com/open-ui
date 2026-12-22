@@ -27,10 +27,12 @@ jobs:
       # Blobless + sparse: commit/tree metadata only. Media blobs (videos/images,
       # ~5 GB upstream) are never downloaded; only the few text files we read are.
       - name: Blobless, sparse checkout of fork
+        env:
+          GIT_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           git init -q .
-          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git remote add origin "https://x-access-token:${GIT_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
           git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
