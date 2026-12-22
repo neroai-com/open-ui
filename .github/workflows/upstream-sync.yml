@@ -1,0 +1,290 @@
+name: Upstream sync
+
+on:
+  schedule:
+    # 14:00 UTC daily = 06:00 PST (UTC-8) / 07:00 PDT (UTC-7)
+    - cron: "0 14 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: upstream-sync
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: 21ar/open-ui
+  UPSTREAM_BRANCH: main
+  SYNC_BRANCH: main
+  ISSUE_LABEL: upstream-sync
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      # Blobless + sparse: commit/tree metadata only. Media blobs (videos/images,
+      # ~5 GB upstream) are never downloaded; only the few text files we read are.
+      - name: Blobless, sparse checkout of fork
+        run: |
+          set -euo pipefail
+          git init -q .
+          git remote add origin "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git sparse-checkout init --no-cone
+          git sparse-checkout set --no-cone '/guides/index.json' '/AI.md' '/README.md'
+          git fetch --filter=blob:none --no-tags --depth=200 origin "${SYNC_BRANCH}"
+          git checkout -q -B "${SYNC_BRANCH}" "origin/${SYNC_BRANCH}"
+          echo "BEFORE_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          du -sh .git | awk '{print "git dir size after checkout: " $1}'
+
+      - name: Fetch upstream and merge
+        id: merge
+        run: |
+          set -euo pipefail
+          BEFORE_SHA="${BEFORE_SHA}"
+          # Deepen if the fork and upstream diverged beyond the shallow window.
+          for depth in 200 2000 0; do
+            if [ "$depth" = "0" ]; then
+              git fetch --filter=blob:none --no-tags --unshallow upstream "${UPSTREAM_BRANCH}" || git fetch --filter=blob:none --no-tags upstream "${UPSTREAM_BRANCH}"
+              git fetch --filter=blob:none --no-tags --unshallow origin "${SYNC_BRANCH}" || true
+            else
+              git fetch --filter=blob:none --no-tags --depth="$depth" upstream "${UPSTREAM_BRANCH}"
+            fi
+            if git merge-base HEAD "upstream/${UPSTREAM_BRANCH}" >/dev/null 2>&1; then break; fi
+          done
+          UPSTREAM_SHA=$(git rev-parse "upstream/${UPSTREAM_BRANCH}")
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+
+          if git merge-base --is-ancestor "${UPSTREAM_SHA}" HEAD; then
+            echo "Fork is already up to date with upstream/${UPSTREAM_BRANCH} (${UPSTREAM_SHA})."
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+            echo "AFTER_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+            exit 0
+          fi
+
+          if ! git merge --no-edit "upstream/${UPSTREAM_BRANCH}"; then
+            git merge --abort || true
+            echo "status=conflict" >> "$GITHUB_OUTPUT"
+            echo "::error::Merge conflict syncing ${UPSTREAM_REPO}:${UPSTREAM_BRANCH} into ${SYNC_BRANCH}. Manual sync needed."
+            exit 1
+          fi
+
+          WF_CHANGED=$(git diff --name-only "${BEFORE_SHA}" HEAD -- .github/workflows || true)
+          if [ -n "${WF_CHANGED}" ]; then
+            echo "Upstream changed workflow files:"; echo "${WF_CHANGED}"
+          fi
+
+          if ! git push origin "HEAD:${SYNC_BRANCH}" 2> push.err; then
+            cat push.err
+            if grep -qi "workflow" push.err || [ -n "${WF_CHANGED}" ]; then
+              echo "::error::Push rejected. Upstream modified .github/workflows/ and GITHUB_TOKEN is not allowed to push workflow changes. Manual sync needed (e.g. 'gh repo sync' with a token that has the workflow scope)."
+              echo "status=workflow-push-rejected" >> "$GITHUB_OUTPUT"
+            else
+              echo "::error::Push to origin ${SYNC_BRANCH} failed."
+              echo "status=push-failed" >> "$GITHUB_OUTPUT"
+            fi
+            exit 1
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+          echo "AFTER_SHA=$(git rev-parse HEAD)" >> "$GITHUB_ENV"
+          du -sh .git | awk '{print "git dir size after merge: " $1}'
+
+      - name: Detect new guides and Swift snippets
+        if: always() && env.BEFORE_SHA != ''
+        id: detect
+        env:
+          GH_TOKEN: ${{ github.token }}
+          MERGE_OUTCOME: ${{ steps.merge.outcome }}
+          MERGE_STATUS: ${{ steps.merge.outputs.status }}
+          CHANGED: ${{ steps.merge.outputs.changed }}
+          UPSTREAM_SHA: ${{ steps.merge.outputs.upstream_sha }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import json, os, subprocess, urllib.request
+
+          before = os.environ["BEFORE_SHA"]
+          after = os.environ.get("AFTER_SHA") or before
+          repo = os.environ["GITHUB_REPOSITORY"]
+          upstream = os.environ["UPSTREAM_REPO"]
+          label = os.environ["ISSUE_LABEL"]
+          run_url = f'{os.environ["GITHUB_SERVER_URL"]}/{repo}/actions/runs/{os.environ["GITHUB_RUN_ID"]}'
+          failed = os.environ.get("MERGE_OUTCOME") != "success"
+          status = os.environ.get("MERGE_STATUS") or ("ok" if not failed else "failed")
+
+          def git(*a, check=True):
+              r = subprocess.run(["git", *a], capture_output=True, text=True)
+              if check and r.returncode:
+                  raise RuntimeError(r.stderr)
+              return r.stdout
+
+          def load_index(sha):
+              r = subprocess.run(["git", "show", f"{sha}:guides/index.json"], capture_output=True)
+              if r.returncode:
+                  return {}
+              try:
+                  return json.loads(r.stdout)
+              except Exception:
+                  return {}
+
+          changed_files = []
+          if before != after:
+              for line in git("diff", "--name-status", "-M", f"{before}..{after}").splitlines():
+                  parts = line.split("\t")
+                  changed_files.append(parts)
+
+          added = [p[-1] for p in changed_files if p[0].startswith("A")]
+          modified = [p[-1] for p in changed_files if p[0].startswith("M")]
+          removed = [p[-1] for p in changed_files if p[0].startswith("D")]
+          new_swift = [p for p in added if p.endswith(".swift")]
+          mod_swift = [p for p in modified if p.endswith(".swift")]
+
+          ib, ia = load_index(before), load_index(after)
+          index_changed = any(p[-1] == "guides/index.json" for p in changed_files)
+
+          def section_diff(name):
+              b = ib.get(name, {}) or {}
+              a = ia.get(name, {}) or {}
+              new = sorted(k for k in a if k not in b)
+              upd = sorted(k for k in a if k in b and a[k] != b[k])
+              gone = sorted(k for k in b if k not in a)
+              return a, new, upd, gone
+
+          sections = {}
+          for s in ("apps", "entries", "images"):
+              sections[s] = section_diff(s)
+
+          new_guides = [p for p in added if p.startswith("guides/") and p.endswith("DESIGN.md")]
+          commits = []
+          if before != after:
+              commits = git("log", "--no-merges", "--format=%h %s", f"{before}..{after}").splitlines()
+
+          def entry_line(section, key, mapping):
+              path = mapping.get(key, "")
+              title = key
+              # Derive a readable slug from the media path when possible.
+              return f"- `{section}:{key}` → `{path}`"
+
+          lines = []
+          lines.append("## Upstream sync: " + upstream)
+          lines.append("")
+          lines.append(f"- Run: {run_url}")
+          lines.append(f"- Before: `{before[:12]}`  →  After: `{after[:12]}`  (upstream `{(os.environ.get('UPSTREAM_SHA') or '')[:12]}`)")
+          if failed:
+              lines.append(f"- **Result: FAILED ({status}). Manual sync needed.**")
+          elif before == after:
+              lines.append("- Result: already up to date; nothing merged.")
+          else:
+              lines.append(f"- Result: merged {len(commits)} upstream commit(s).")
+          lines.append(f"- Files: {len(added)} added, {len(modified)} modified, {len(removed)} removed")
+          lines.append(f"- guides/index.json changed: {'yes' if index_changed else 'no'}")
+          for s, (m, new, upd, gone) in sections.items():
+              lines.append(f"- index `{s}`: {len(new)} new, {len(upd)} updated, {len(gone)} removed (total {len(m)})")
+          lines.append(f"- Swift snippets: {len(new_swift)} new, {len(mod_swift)} updated")
+          lines.append(f"- New guide DESIGN.md files: {len(new_guides)}")
+
+          detail = []
+          if commits:
+              detail.append("### Upstream commits")
+              detail += [f"- {c}" for c in commits[:40]]
+              if len(commits) > 40:
+                  detail.append(f"- … and {len(commits) - 40} more")
+              detail.append("")
+          for s, (m, new, upd, gone) in sections.items():
+              if new:
+                  detail.append(f"### New `{s}` entries ({len(new)})")
+                  detail += [entry_line(s, k, m) for k in new[:150]]
+                  if len(new) > 150:
+                      detail.append(f"- … and {len(new) - 150} more")
+                  detail.append("")
+              if upd and s != "images":
+                  detail.append(f"### Updated `{s}` entries ({len(upd)})")
+                  detail += [entry_line(s, k, m) for k in upd[:60]]
+                  if len(upd) > 60:
+                      detail.append(f"- … and {len(upd) - 60} more")
+                  detail.append("")
+          if new_swift:
+              detail.append(f"### New Swift snippet files ({len(new_swift)})")
+              detail += [f"- `{p}`" for p in new_swift[:150]]
+              detail.append("")
+          if mod_swift:
+              detail.append(f"### Updated Swift snippet files ({len(mod_swift)})")
+              detail += [f"- `{p}`" for p in mod_swift[:60]]
+              detail.append("")
+          if new_guides:
+              detail.append(f"### New guide pages ({len(new_guides)})")
+              detail += [f"- `{p}`" for p in new_guides[:80]]
+              if len(new_guides) > 80:
+                  detail.append(f"- … and {len(new_guides) - 80} more")
+              detail.append("")
+          detail.append("_Reference only: upstream has no LICENSE file. Use patterns/motion as reference and implement with original Mamile tokens and assets._")
+
+          summary = "\n".join(lines + [""] + detail) + "\n"
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as f:
+              f.write(summary)
+          print(summary)
+
+          new_index_entries = sum(len(v[1]) for v in sections.values())
+          notable = bool(new_index_entries or new_swift or new_guides)
+          if not failed and not notable:
+              print("No new index entries or Swift snippets; no issue needed.")
+              raise SystemExit(0)
+
+          token = os.environ["GH_TOKEN"]
+          api = os.environ.get("GITHUB_API_URL", "https://api.github.com")
+
+          def gh(method, path, body=None):
+              data = json.dumps(body).encode() if body is not None else None
+              req = urllib.request.Request(api + path, data=data, method=method, headers={
+                  "Authorization": f"Bearer {token}",
+                  "Accept": "application/vnd.github+json",
+                  "Content-Type": "application/json",
+                  "X-GitHub-Api-Version": "2022-11-28",
+              })
+              with urllib.request.urlopen(req) as resp:
+                  return json.loads(resp.read() or b"null")
+
+          try:
+              gh("POST", f"/repos/{repo}/labels", {"name": label, "color": "0e8a16", "description": "Changes synced from 21ar/open-ui upstream"})
+          except Exception as e:
+              print(f"label exists or could not be created: {e}")
+
+          if failed:
+              title = f"Upstream sync failed ({status}): manual sync with {upstream} needed"
+          else:
+              bits = []
+              if new_index_entries:
+                  bits.append(f"{new_index_entries} new index entr{'y' if new_index_entries == 1 else 'ies'}")
+              if new_swift:
+                  bits.append(f"{len(new_swift)} new Swift snippet{'s' if len(new_swift) != 1 else ''}")
+              if not bits and new_guides:
+                  bits.append(f"{len(new_guides)} new guide page{'s' if len(new_guides) != 1 else ''}")
+              title = "Upstream sync: " + ", ".join(bits) + f" from {upstream}"
+
+          body = summary
+          issues = gh("GET", f"/repos/{repo}/issues?state=open&labels={label}&per_page=50") or []
+          issues = [i for i in issues if "pull_request" not in i]
+          match = None
+          for i in issues:
+              if failed and i["title"].startswith("Upstream sync failed"):
+                  match = i; break
+              if not failed and i["title"].startswith("Upstream sync:"):
+                  match = i; break
+          if match:
+              gh("POST", f"/repos/{repo}/issues/{match['number']}/comments", {"body": body})
+              gh("PATCH", f"/repos/{repo}/issues/{match['number']}", {"title": title})
+              print(f"Updated issue #{match['number']}: {match['html_url']}")
+          else:
+              created = gh("POST", f"/repos/{repo}/issues", {"title": title, "body": body, "labels": [label]})
+              print(f"Opened issue #{created['number']}: {created['html_url']}")
+          PY
+
+      - name: Fail if merge step failed
+        if: steps.merge.outcome != 'success'
+        run: |
+          echo "::error::Upstream sync did not complete. See the upstream-sync issue and logs."
+          exit 1
