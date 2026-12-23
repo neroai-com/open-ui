@@ -8,26 +8,21 @@
 
 AgBr is a black and white film emulator for photographers who want to process digital photos with analog textures. The interface includes a horizontal preset picker with live image filtering and a slide-up sheet for purchases.
 
+**OpenUI reference:** 2258607226
+
 ## Interaction vocabulary
 
-2 distinct recordings · median clip length 10.89 s
+1 distinct recordings · median clip length 16.03 s
 
-Bottom Sheet (2) · Carousel (2) · Drag (2) · Grow (2) · Picker (2) · Pricing (2) · Reveal (2) · Scrub (2) · Shrink (2) · Slide (2)
+Bottom Sheet (1) · Carousel (1) · Drag (1) · Grow (1) · Picker (1) · Pricing (1) · Reveal (1) · Scrub (1) · Shrink (1) · Slide (1)
 
 ## Input and response
 
-- [Snippets 061](../../snippets/061/DESIGN.md) · Dragging slides the rail under the finger, and whichever card reaches the left edge grows upward on a quick ease out, revealing a label, its name and a small note while the one before shrinks back.
-- [Shots 1878](../../shots/1878/DESIGN.md) · Dragging or scrubbing horizontally through the bottom carousel slides the preset cards.
+- [Shots 1850132901](../../references/1850132901/DESIGN.md) · Dragging or scrubbing horizontally through the bottom carousel slides the preset cards.
 
 ## Patterns to study
 
-### [Film Preset Card Rail Swipe Interaction](../../snippets/061/DESIGN.md)
-
-[<img src="../../../library/by-app/AgBr/snippets/061-film-preset-card-rail-swipe-interaction/image-1.png" width="184" alt="Reference">](../../../library/by-app/AgBr/snippets/061-film-preset-card-rail-swipe-interaction/video.mp4)
-
-A row of short cards in shades from white to black sits along the bottom, each with a large code. Dragging slides the rail under the finger, and whichever card reaches the left edge grows upward on a quick ease out, revealing a label, its name and a small note while the one before shrinks back. Letting go carries the rail on with the flick and settles the nearest card on the edge. Drag the cards left or right.
-
-### [AgBr Film Emulation Slider Interaction](../../shots/1878/DESIGN.md)
+### [AgBr Film Emulation Slider Interaction](../../references/1850132901/DESIGN.md)
 
 [<img src="../../../library/by-app/AgBr/shots/1878-agbr-film-emulation-slider-interaction/image-0.png" width="184" alt="Reference">](../../../library/by-app/AgBr/shots/1878-agbr-film-emulation-slider-interaction/video.mp4)
 
@@ -35,7 +30,7 @@ This interaction demonstrates a highly responsive film-preset selector in a blac
 
 ## Visual evidence
 
-Frequently sampled colors across the clips include `#000000` `#F3F3F3` `#E3E3E3` `#020202` `#C7C7C7` `#010101`. Median sampled brightness is 80/255. Treat these as references for visual comparison. Product imagery, shadows and device chrome can affect them.
+Frequently sampled colors across the clips include `#000000` `#020202` `#010101` `#EC2A01` `#717171` `#505050`. Median sampled brightness is 65/255. Treat these as references for visual comparison. Product imagery, shadows and device chrome can affect them.
 
 ## Implementation checks
 
@@ -45,5 +40,4 @@ Frequently sampled colors across the clips include `#000000` `#F3F3F3` `#E3E3E3`
 
 ## All examples
 
-- [Shots 1878 · AgBr Film Emulation Slider Interaction](../../shots/1878/DESIGN.md) · [Video](../../../library/by-app/AgBr/shots/1878-agbr-film-emulation-slider-interaction/video.mp4)
-- [Snippets 061 · Film Preset Card Rail Swipe Interaction](../../snippets/061/DESIGN.md) · [Video](../../../library/by-app/AgBr/snippets/061-film-preset-card-rail-swipe-interaction/video.mp4)
+- [Shots 1850132901 · AgBr Film Emulation Slider Interaction](../../references/1850132901/DESIGN.md) · [Video](../../../library/by-app/AgBr/shots/1878-agbr-film-emulation-slider-interaction/video.mp4)
